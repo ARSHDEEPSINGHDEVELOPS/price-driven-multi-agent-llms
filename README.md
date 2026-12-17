@@ -138,7 +138,19 @@ export MINIMAX_API_KEY="your_minimax_api_key_here"
 
 
 
+### ⚠️ API Key Configuration
 
+Before running the project, please make sure to **replace the placeholder API keys with your own valid API keys** wherever required.
+
+Do not commit or upload your personal API keys to GitHub. It is recommended to store them securely using environment variables or a `.env` file.
+
+Example:
+
+```bash
+OPENAI_API_KEY="your_actual_api_key"
+ANTHROPIC_API_KEY="your_actual_api_key"
+DASHSCOPE_API_KEY="your_actual_api_key"
+MINIMAX_API_KEY="your_actual_api_key"
 
 ## 🚀 Usage
 

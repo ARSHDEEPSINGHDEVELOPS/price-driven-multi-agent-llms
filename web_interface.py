@@ -5,7 +5,7 @@ import urllib.parse
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Dict
-
+import pytz
 import pandas as pd
 import yfinance as yf
 from flask import Flask, jsonify, render_template, request, send_file
@@ -275,6 +275,10 @@ class WebTradingAnalyzer:
             df = df[required_columns]
             df["Datetime"] = pd.to_datetime(df["Datetime"])
 
+            if df["Datetime"].dt.tz is None:
+                df["Datetime"]=df["Datetime"].dt.tz_localize("UTC")
+            df["Datetime"]=df["Datetime"].dt.tz_convert("Asia/Kolkata")
+
             print(f"Successfully fetched {len(df)} data points for {symbol}")
             print(f"Date range: {df['Datetime'].min()} to {df['Datetime'].max()}")
 
@@ -359,6 +363,7 @@ class WebTradingAnalyzer:
             elif timeframe == "1mo":
                 display_timeframe = "1 month"
 
+            print("checkpoint : 1")
             p_image = static_util.generate_kline_image(df_slice_dict)
             t_image = static_util.generate_trend_image(df_slice_dict)
 
@@ -374,7 +379,9 @@ class WebTradingAnalyzer:
             }
 
             # Run the trading graph
+            print("check 2 ")
             final_state = self.trading_graph.graph.invoke(initial_state)
+            print("check 3 ")
 
             return {
                 "success": True,
@@ -389,7 +396,15 @@ class WebTradingAnalyzer:
             
             # Get current provider from config
             provider = self.config.get("agent_llm_provider", "openai")
-            provider_name = PROVIDER_DISPLAY_NAMES.get(provider, provider)
+            if provider == "openai":
+                provider_name = "OpenAI"
+            elif provider == "anthropic":
+                provider_name = "Anthropic"
+            elif provider == "gemini":
+                provider_name = "Gemini"
+            else:
+                provider_name = "Qwen"
+            print("PROVIDER:",provider_name,'ERROR MESSAGE:',error_msg)
 
             # Check for specific API key authentication errors
             if (
@@ -419,6 +434,63 @@ class WebTradingAnalyzer:
                 }
             else:
                 return {"success": False, "error": f"❌ Analysis Error: {error_msg}"}
+            
+    def prepare_results_for_extraction(self,run_analysis_output):
+        if not run_analysis_output.get("success"):
+            return run_analysis_output
+        final_state=run_analysis_output.get("final_State",{})
+
+        def clean_field(field_name):
+            raw=final_state.get(field_name,"")
+            text=""
+            if isinstance(raw,list) and len(raw)>0:
+                first_item=raw[0]
+                if isinstance[first_item,dict]:
+                    text=first_item.get("text","")
+                elif isinstance(first_item,str):
+                    text=first_item
+            elif isinstance(raw,str):
+                text=raw
+            
+            if isinstance(text,str):
+                text=text.replace("'''json","").replace("'''","").strip()
+            final_state[field_name]=text
+
+        clean_field("indicator agent")
+        clean_field("pattern report ")
+        clean_field("trend report ")
+
+        raw_decision=final_state.get("final_trade_decision",[])
+        decision_text=""
+
+        if isinstance(raw_decision,list) and len(raw_decision) >0:
+            first_item=raw_decision[0]
+            if isinstance(first_item,dict):
+                decision_text=first_item.get("text","")
+            elif isinstance(first_item,str):
+                decision_text=first_item
+        elif isinstance(raw_decision,str):
+            decision_text=raw_decision
+
+        if isinstance(decision_text,str):
+            decision_text=decision_text.replace("'''json","").replace("'''","").strip()
+            start=decision_text.find("{")
+            end=decision_text.find("}")
+            if start !=-1 and end > start:
+                decision_text=decision_text[start:end]
+        final_state["final_trade_decision"]=[
+            {
+                "text":decision_text
+            }
+        ]
+
+        run_analysis_output["final_state"]=final_state
+        return run_analysis_output
+    
+
+
+
+
 
     def extract_analysis_results(self, results: Dict[str, Any]) -> Dict[str, Any]:
         """Extract and format analysis results for web display."""
@@ -439,8 +511,19 @@ class WebTradingAnalyzer:
         pattern_image_filename = final_state.get("pattern_image_filename", "")
         trend_image_filename = final_state.get("trend_image_filename", "")
 
+        print("indicator type",type(technical_indicators))
+        print("pattern type",type(pattern_analysis))
+        print("trend type",type(trend_analysis))
+
         # Parse final decision
         final_decision = ""
+        print("debug -- type : "),type(final_decision_raw)
+        print(final_decision_raw)
+        if isinstance(final_decision_raw,list) and len(final_decision_raw) > 0:
+            final_decision_raw=final_decision_raw[0].get("text","")
+        else:
+            final_decision_raw=""
+
         if final_decision_raw:
             try:
                 # Try to extract JSON from the decision
@@ -551,6 +634,7 @@ class WebTradingAnalyzer:
 
     def validate_api_key(self, provider: str = None) -> Dict[str, Any]:
         """Validate the current API key by making a simple test call."""
+        print("debug----provider",provider)
         try:
             # Get provider from config if not provided
             if provider is None:
@@ -587,6 +671,35 @@ class WebTradingAnalyzer:
                 )
                 
                 provider_name = "Anthropic"
+
+
+            elif provider == "gemini":
+                from langchain_google_genai import ChatGoogleGenerativeAI
+                import os
+                api_key = os.environ.get("GOOGLE_API_KEY") or self.config.get("gemini_api_key", "")
+                if not api_key:
+                    return {
+                        "valid": False,
+                        "error": "❌ Invalid API Key: The gemini API key is not set. Please update it in the Settings section.",
+                    }
+                
+                try:
+                    llm=ChatGoogleGenerativeAI(
+                        model="gemini-1.5-flash",
+                        google_api_key=api_key,
+                        temperature=0,
+                    )
+                # Make a simple test call
+                    _ =llm.invoke([("user","Hello")])
+
+                except Exception as e :
+                    return{
+                        "valid":False,
+                        "error":f"Gemini Api key valdiation failed : {str(e)}",
+                    }
+                
+                provider_name = "Gemini"
+            
             elif provider == "qwen":
                 from langchain_qwq import ChatQwen
                 api_key = os.environ.get("DASHSCOPE_API_KEY") or self.config.get("qwen_api_key", "")
@@ -653,7 +766,14 @@ class WebTradingAnalyzer:
             # Determine provider name for error messages
             if provider is None:
                 provider = self.config.get("agent_llm_provider", "openai")
-            provider_name = PROVIDER_DISPLAY_NAMES.get(provider, provider)
+            if provider == "openai":
+                provider_name = "OpenAI"
+            elif provider == "anthropic":
+                provider_name = "Anthropic"
+            elif provider=="gemini":
+                provider_name=="Gemini"
+            else:
+                provider_name = "Qwen"
 
             if (
                 "authentication" in error_msg.lower()
@@ -826,8 +946,9 @@ def analyze():
         display_name = analyzer.asset_mapping.get(asset, asset)
         if display_name is None:
             display_name = asset
-        results = analyzer.run_analysis(df, display_name, timeframe)
-        formatted_results = analyzer.extract_analysis_results(results)
+        analysis = analyzer.run_analysis(df, asset, timeframe)
+        prepared=analyzer.prepare_results_for_extraction(analysis)
+        formatted_results = analyzer.extract_analysis_results(prepared)
 
         # If redirect is requested, return redirect URL with results
         if redirect_to_output:
@@ -970,12 +1091,45 @@ def update_provider():
         data = request.get_json()
         provider = data.get("provider", "openai")
 
-        if provider not in SUPPORTED_PROVIDERS:
-            return jsonify({"error": f"Provider must be one of {', '.join(SUPPORTED_PROVIDERS)}"})
+        if provider not in ["openai", "anthropic", "qwen"]:
+            return jsonify({"error": "Provider must be 'openai', 'anthropic', 'google' or 'qwen'"})
 
         print(f"Updating provider to: {provider}")
 
-        set_active_provider(provider)
+        # Update config in both analyzer and trading_graph
+        analyzer.config["agent_llm_provider"] = provider
+        analyzer.config["graph_llm_provider"] = provider
+        analyzer.trading_graph.config["agent_llm_provider"] = provider
+        analyzer.trading_graph.config["graph_llm_provider"] = provider
+        
+        # Update model names if switching providers
+        if provider == "anthropic":
+            # Set default Claude models if not already set to Anthropic models
+            if not analyzer.config["agent_llm_model"].startswith("claude"):
+                analyzer.config["agent_llm_model"] = "claude-haiku-4-5-20251001"
+            if not analyzer.config["graph_llm_model"].startswith("claude"):
+                analyzer.config["graph_llm_model"] = "claude-haiku-4-5-20251001"
+        elif provider == "qwen":
+            # Set default Qwen models if not already set to Qwen models
+            if not analyzer.config["agent_llm_model"].startswith("qwen"):
+                analyzer.config["agent_llm_model"] = "qwen3-max"
+            if not analyzer.config["graph_llm_model"].startswith("qwen"):
+                analyzer.config["graph_llm_model"] = "qwen3-vl-plus"
+        elif provider == "gemini":
+            # Set default Qwen models if not already set to Qwen models
+            if not analyzer.config["agent_llm_model"].startswith("gemini"):
+                analyzer.config["agent_llm_model"] = "gemini-1.5-flash"
+            if not analyzer.config["graph_llm_model"].startswith("gemini"):
+                analyzer.config["graph_llm_model"] = "gemini-1.5-flash"
+            
+        else:
+            # Set default OpenAI models if not already set to OpenAI models
+            if analyzer.config["agent_llm_model"].startswith(("claude", "qwen","gemini")):
+                analyzer.config["agent_llm_model"] = "gpt-4o-mini"
+            if analyzer.config["graph_llm_model"].startswith(("claude", "qwen","gemini")):
+                analyzer.config["graph_llm_model"] = "gpt-4o"
+        
+        analyzer.trading_graph.config.update(analyzer.config)
 
         # Refresh the trading graph with new provider
         try:
@@ -1013,8 +1167,8 @@ def update_api_key():
         if not new_api_key:
             return jsonify({"error": "API key is required"})
 
-        if provider not in SUPPORTED_PROVIDERS:
-            return jsonify({"error": f"Provider must be one of {', '.join(SUPPORTED_PROVIDERS)}"})
+        if provider not in ["openai", "anthropic", "qwen","google"]:
+            return jsonify({"error": "Provider must be 'openai', 'anthropic','google' or 'qwen'"})
 
         print(f"Updating {provider} API key to: {new_api_key[:8]}...{new_api_key[-4:]}")
 
@@ -1025,12 +1179,8 @@ def update_api_key():
             os.environ["ANTHROPIC_API_KEY"] = new_api_key
         elif provider == "qwen":
             os.environ["DASHSCOPE_API_KEY"] = new_api_key
-        elif provider == "minimax":
-            os.environ["MINIMAX_API_KEY"] = new_api_key
-        elif provider == "minimax_cn":
-            os.environ["MINIMAX_CN_API_KEY"] = new_api_key
         elif provider == "gemini":
-            os.environ["GOOGLE_API_KEY"] = new_api_key
+            os.environ["DASHSCOPE_API_KEY"] = new_api_key
 
         set_active_provider(provider)
 
@@ -1080,6 +1230,11 @@ def get_api_key_status():
             # Fallback to config if not in environment
             if not api_key and hasattr(analyzer, 'config'):
                 api_key = analyzer.config.get("anthropic_api_key", "")
+        elif provider == "gemini":
+            api_key = os.environ.get("DASHSCOPE_API_KEY", "")
+            # Fallback to config if not in environment
+            if not api_key and hasattr(analyzer, 'config'):
+                api_key = analyzer.config.get("gemini_api_key", "")
         elif provider == "qwen":
             api_key = os.environ.get("DASHSCOPE_API_KEY", "")
             # Fallback to config if not in environment

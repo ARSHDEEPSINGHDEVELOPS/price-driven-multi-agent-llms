@@ -11,6 +11,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_openai import ChatOpenAI
 from langchain_qwq import ChatQwen
 from langgraph.prebuilt import ToolNode
+from langchain_google_genai import ChatGoogleGenerativeAI
 
 from default_config import DEFAULT_CONFIG
 from graph_setup import SetGraph
@@ -78,7 +79,7 @@ class TradingGraph:
         Get API key with proper validation and error handling.
         
         Args:
-            provider: The provider name ("openai", "anthropic", "qwen", "minimax", or "minimax_cn")
+            provider: The provider name ("openai", "anthropic","gemini" or "qwen")
         
         Returns:
             str: The API key for the specified provider
@@ -128,6 +129,27 @@ class TradingGraph:
                 raise ValueError(
                     "Please provide your actual Anthropic API key. "
                     "You can get one from: https://console.anthropic.com/"
+                )
+        elif provider == "gemini":
+            # First check if API key is provided in config
+            api_key = self.config.get("gemini_api_key")
+            
+            # If not in config, check environment variable
+            if not api_key:
+                api_key = os.environ.get("DASHSCOPE_API_KEY")
+            
+            # Validate the API key
+            if not api_key:
+                raise ValueError(
+                    "GEMINI API key not found. Please set it using one of these methods:\n"
+                    "1. Set environment variable: export DASHSCOPE_API_KEY='your-key-here'\n"
+                    "2. Update the config with: config['gemini_api_key'] = 'your-key-here'\n"
+                )
+            
+            if api_key == "":
+                raise ValueError(
+                    "Please provide your actual gemini API key. "
+                    "You can get one from: https://dashscope.console.aliyun.com/"
                 )
         elif provider == "qwen":
             # First check if API key is provided in config
@@ -198,8 +220,8 @@ class TradingGraph:
                     "You can get one from: https://ai.google.dev/"
                 )
         else:
-            raise ValueError(f"Unsupported provider: {provider}. Must be one of {', '.join(SUPPORTED_PROVIDERS)}")
-
+            raise ValueError(f"Unsupported provider: {provider}. Must be 'openai', 'anthropic', 'gemini'or 'qwen'")
+        
         return api_key
 
     def _create_llm(
@@ -209,8 +231,8 @@ class TradingGraph:
         Create an LLM instance based on the provider.
 
         Args:
-            provider: The provider name ("openai", "anthropic", "qwen", "minimax", or "minimax_cn")
-            model: The model name (e.g., "gpt-4o", "claude-3-5-sonnet-20241022", "qwen-vl-max-latest", "MiniMax-M3")
+            provider: The provider name ("openai", "anthropic",'gemini; or "qwen")
+            model: The model name 
             temperature: The temperature setting for the model
 
         Returns:
@@ -240,25 +262,15 @@ class TradingGraph:
                 api_key=api_key,
                 max_retries=4,
             )
-        elif provider in MINIMAX_PROVIDER_CONFIG:
-            # MiniMax uses OpenAI-compatible APIs; CN and global differ by base URL.
-            # Temperature must be in (0.0, 1.0] for MiniMax.
-            clamped_temp = max(0.01, min(temperature, 1.0))
-            return ChatOpenAI(
-                model=model,
-                temperature=clamped_temp,
-                api_key=api_key,
-                openai_api_base=MINIMAX_PROVIDER_CONFIG[provider]["base_url"],
-            )
         elif provider == "gemini":
-            return ChatOpenAI(
+            return ChatGoogleGenerativeAI(
                 model=model,
                 temperature=temperature,
                 api_key=api_key,
-                openai_api_base="https://generativelanguage.googleapis.com/v1beta/openai/",
+                max_retries=4,
             )
         else:
-            raise ValueError(f"Unsupported provider: {provider}. Must be one of {', '.join(SUPPORTED_PROVIDERS)}")
+            raise ValueError(f"Unsupported provider: {provider}. Must be 'openai', 'anthropic', 'gemini'or 'qwen'")
 
     # def _set_tool_nodes(self) -> Dict[str, ToolNode]:
     #     """
@@ -334,7 +346,11 @@ class TradingGraph:
         elif provider == "qwen":
             # Update the config with the new API key
             self.config["qwen_api_key"] = api_key
-
+        
+        elif provider == "gemini":
+            # Update the config with the new API key
+            self.config["gemini_api_key"] = api_key
+            
             # Also update the environment variable for consistency
             os.environ["DASHSCOPE_API_KEY"] = api_key
         elif provider == "minimax":
@@ -353,7 +369,7 @@ class TradingGraph:
             self.config["gemini_api_key"] = api_key
             os.environ["GOOGLE_API_KEY"] = api_key
         else:
-            raise ValueError(f"Unsupported provider: {provider}. Must be one of {', '.join(SUPPORTED_PROVIDERS)}")
+            raise ValueError(f"Unsupported provider: {provider}. Must be 'openai', 'anthropic', 'gemini'or 'qwen'")
         
         # Refresh the LLMs with the new API key
         self.refresh_llms()
